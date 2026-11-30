@@ -316,7 +316,7 @@ const journeyTypeField=$("journeyType"),journeyNoteWrap=$("journeyPurposeNoteWra
  $("journeyForm").addEventListener("submit",async e=>{
  e.preventDefault();if(currentJourney)return notify("Já existe uma jornada aberta para este entregador.");
  const driverId=$("driverId").value,vehicleId=$("vehicle").value,odometerStart=Number($("odoStart").value),journeyType=journeyTypeField?.value||"delivery",purposeNote=String(journeyNoteField?.value||"").trim();
- if(!$("odoStart").value||!Number.isFinite(odometerStart)||odometerStart<0)return notify("Não há odômetro válido para este veículo. Confira o histórico ou registre o valor inicial.");
+ if(!$("odoStart").value||!Number.isFinite(odometerStart)||odometerStart<=0)return notify("Não há odômetro válido para este veículo. Confira o histórico ou registre o valor inicial.");
  if(journeyType==="store_use"&&!purposeNote)return notify("Informe a finalidade do deslocamento da loja.");
  if(!driverId||!vehicleId)return notify("Selecione um entregador e um veículo cadastrados.");
  if(vehicleInUseMessage(vehicleId))return;
@@ -666,7 +666,7 @@ function renderDriverAnalytics(){
    const endTime=end&&(end.occurred_at_device||end.received_at_server);
    if(startTime&&endTime){const ms=new Date(endTime)-new Date(startTime);if(Number.isFinite(ms)&&ms>=0)deliveryDurations.push(ms);}
   });
-  const km=js.reduce((sum,j)=>sum+(j.odometer_end!=null&&j.odometer_start!=null&&Number(j.odometer_end)>=Number(j.odometer_start)?Number(j.odometer_end)-Number(j.odometer_start):0),0);
+  const km=js.reduce((sum,j)=>sum+(j.odometer_end!=null&&j.odometer_start!=null&&Number(j.odometer_start)>0&&Number(j.odometer_end)>=Number(j.odometer_start)?Number(j.odometer_end)-Number(j.odometer_start):0),0);
   return {driver,js,ds,done,failed,open:js.filter(j=>j.status==="open").length,finished:js.filter(j=>j.status==="finished").length,duration:durations.length?durations.reduce((a,b)=>a+b,0)/durations.length:null,deliveryDuration:deliveryDurations.length?deliveryDurations.reduce((a,b)=>a+b,0)/deliveryDurations.length:null,km};
  });
  const totalJourneys=driverRows.reduce((s,r)=>s+r.js.length,0);
@@ -711,7 +711,7 @@ function journeyIncidents(j){
 /* Painel: indicadores do período, tabela paginada e linha do tempo sob demanda. */
 const JOURNEYS_PER_PAGE=10;
 let journeyPage=1;
-const validJourneyKm=j=>j.odometer_end!=null&&j.odometer_start!=null&&j.odometer_start!==""&&Number(j.odometer_end)>=Number(j.odometer_start)?Number(j.odometer_end)-Number(j.odometer_start):0;
+const validJourneyKm=j=>j.odometer_end!=null&&j.odometer_start!=null&&j.odometer_start!==""&&Number(j.odometer_start)>0&&Number(j.odometer_end)>=Number(j.odometer_start)?Number(j.odometer_end)-Number(j.odometer_start):0;
 const fmtShort=v=>{if(!v)return "—";const d=new Date(v);return d.toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit"})+" "+d.toLocaleTimeString("pt-BR",{hour:"2-digit",minute:"2-digit"})};
 function fleetPeriodLabel(period,anchor){
  const base=new Date((anchor||todayKeySP())+"T12:00:00");
@@ -1130,6 +1130,7 @@ function renderDriverExperience(){
   if(journeyType==="store_use"&&!purposeNote)return notify("Informe a finalidade do deslocamento da loja.");
   if(!d)return notify("Seu usuário ainda não está vinculado a um cadastro ativo de entregador.");
   if(!vehicleId)return notify("Selecione um veículo antes de iniciar.");
+  if(!String(e.target.elements.odometer.value||"").trim()||!(odometerStart>0))return notify("O odômetro inicial não foi carregado. Selecione o veículo de novo ou informe o valor do painel.");
   if(vehicleInUseMessage(vehicleId))return;
   const button=bottom.querySelector('[form="driverStartForm"]')||e.target.querySelector("button[type=submit]");if(button)button.disabled=true;
   try{await backend.startJourney({driverId:d.id,vehicleId,odometerStart,journeyType,purposeNote});await refresh();driverScreen="route";renderDriverExperience()}
@@ -1405,7 +1406,7 @@ function journeyVehicleType(j){const type=String(j.vehicles?.vehicle_type||"").t
    ao refazer um dia com jornadas novas, o total de taxas é redistribuído entre todas. */
 let closedEntriesByJourney=new Map(),closuresByDay=new Map(),closingPendingDays=[],closingStatusLoaded=false;
 const fmtDayBR=day=>new Date(day+"T12:00:00").toLocaleDateString("pt-BR",{day:"2-digit",month:"2-digit"});
-const hasValidOdometer=j=>j.odometer_start!=null&&j.odometer_start!==""&&j.odometer_end!=null&&j.odometer_end!==""&&Number(j.odometer_end)>=Number(j.odometer_start);
+const hasValidOdometer=j=>j.odometer_start!=null&&j.odometer_start!==""&&Number(j.odometer_start)>0&&j.odometer_end!=null&&j.odometer_end!==""&&Number(j.odometer_end)>=Number(j.odometer_start);
 function splitCents(total,count){const cents=Math.round(total*100),base=Math.floor(cents/count),extra=cents-base*count;return Array.from({length:count},(_,i)=>(base+(i<extra?1:0))/100)}
 async function refreshClosingStatus(){
  const client=backend?.client;if(!client||!admin)return;

@@ -1,4 +1,4 @@
-const CACHE = "yup-entregas-shell-v200";
+const CACHE = "yup-entregas-shell-v201";
 const ASSETS = [
   "./",
   "./index.html",
@@ -7,7 +7,7 @@ const ASSETS = [
   "./driver-access.js",
   "./styles.css",
   "./styles.css?v=102",
-  "./app.js?v=56",
+  "./app.js?v=57",
   "./driver-mobile.css?v=6",
   "./driver-mobile.js?v=12",
   "./manifest.webmanifest",
