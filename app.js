@@ -689,9 +689,7 @@ function render(){
  renderDeliveries();renderDriverAnalytics();
  renderDriverExperience();
  renderFleetHistory();
- $("fuelTotalLiters").textContent=local.fuel.reduce((s,x)=>s+x.liters,0).toLocaleString("pt-BR",{maximumFractionDigits:2})+" L";const costs=local.fuel.reduce((s,x)=>s+x.cost,0),liters=local.fuel.reduce((s,x)=>s+x.liters,0);$("fuelTotalCost").textContent=money(costs);$("fuelAverage").textContent=liters?money(costs/liters)+"/L":"—";
- $("fuelHistory").innerHTML=table(local.fuel,[["date","Data"],["vehicle","Veículo"],["odo","Odômetro"],["liters","Litros"],["cost","Valor"]],x=>({...x,date:fmtDate(x.date),cost:money(x.cost)}));
- $("maintenanceHistory").innerHTML=table(local.maintenance,[["date","Data"],["vehicle","Veículo"],["type","Serviço"],["odo","Odômetro"],["cost","Valor"],["description","Descrição"]],x=>({...x,cost:money(x.cost)}));
+ renderFleetCosts();
 }
 function journeyNeighborhoods(j){
  const names=deliveries.filter(d=>d.journey_id===j.id).map(d=>d.neighborhoods?.name).filter(Boolean);
@@ -924,12 +922,6 @@ function renderUnassignedDeliveries(){
    heatmap.innerHTML=rankedRegions.map(r=>'<div class="ad-region ad-heat-'+Math.max(1,Math.ceil(r.total/maxRegion*5))+'"><span class="ad-region-name" title="'+esc(r.name)+'">'+esc(r.name)+'</span><span class="ad-region-bar" aria-hidden="true"><i class="ad-bar-req" style="width:'+(r.total/maxRegion*100).toFixed(1)+'%"></i><i class="ad-bar-done" style="width:'+(r.completed/maxRegion*100).toFixed(1)+'%"></i></span><span class="ad-region-n">'+r.completed+'/'+r.total+'</span></div>').join("");
   }
  }
- const fuel=local.fuel.filter(x=>{const d=new Date(x.date);const f=getFleetFilter();return (!f.from||d>=f.from&&d<f.to)&&(($("fleetVehicle")?.value||"all")==="all"||String(x.vehicleId||x.vehicle)===(vehicles.find(v=>v.id===$("fleetVehicle").value)?.code||$("fleetVehicle").value));});
- const byVehicle={};fuel.forEach(x=>{const key=String(x.vehicleId||x.vehicle||"");(byVehicle[key]||(byVehicle[key]=[])).push(x)});
- let kmTotal=0,literTotal=0;
- Object.values(byVehicle).forEach(items=>{items.sort((a,b)=>new Date(a.date)-new Date(b.date));for(let i=1;i<items.length;i++){const delta=Number(items[i].odo)-Number(items[i-1].odo);if(delta>0&&Number(items[i].liters)>0){kmTotal+=delta;literTotal+=Number(items[i].liters)}}});
- if($("fleetConsumption"))$("fleetConsumption").textContent=literTotal>0?(kmTotal/literTotal).toLocaleString("pt-BR",{maximumFractionDigits:2})+" km/L":"—";
- if($("fleetConsumptionNote"))$("fleetConsumptionNote").textContent=literTotal>0?"Estimativa por abastecimentos locais consecutivos ("+kmTotal.toLocaleString("pt-BR",{maximumFractionDigits:1})+" km / "+literTotal.toLocaleString("pt-BR",{maximumFractionDigits:2})+" L).":"Sem dados suficientes de abastecimentos consecutivos neste período. Os abastecimentos atuais são locais neste dispositivo.";
 }
 function formatExportDateTime(value){
  if(!value)return "";
@@ -989,9 +981,163 @@ $("exportJourneyReport")?.addEventListener("click",downloadFleetCsv);
 $("exportJourneyXls")?.addEventListener("click",downloadFleetXls);
 $("exportJourneyPdf")?.addEventListener("click",printFleetPdf);
 function table(items,cols,transform=x=>x){if(!items.length)return '<p class="hint">Nenhum registro ainda.</p>';return '<table><thead><tr>'+cols.map(c=>'<th>'+c[1]+'</th>').join("")+'</tr></thead><tbody>'+items.slice().reverse().map(raw=>{const x=transform(raw);return '<tr>'+cols.map(c=>'<td>'+esc(x[c[0]]??"—")+'</td>').join("")+'</tr>'}).join("")+'</tbody></table>'}
-$("fuelDate").value=new Date().toISOString().slice(0,16);$("maintDate").value=new Date().toISOString().slice(0,10);
-$("fuelForm").addEventListener("submit",e=>{e.preventDefault();local.fuel.push({id:crypto.randomUUID(),vehicle:$("fuelVehicle").value.trim(),date:$("fuelDate").value,odo:Number($("fuelOdo").value),liters:Number($("fuelLiters").value),cost:Number($("fuelCost").value),note:$("fuelNote").value.trim()});localStorage.setItem(localKey,JSON.stringify(local));e.target.reset();$("fuelDate").value=new Date().toISOString().slice(0,16);render()});
-$("maintenanceForm").addEventListener("submit",e=>{e.preventDefault();local.maintenance.push({id:crypto.randomUUID(),vehicle:$("maintVehicle").value.trim(),date:$("maintDate").value,type:$("maintType").value,odo:$("maintOdo").value?Number($("maintOdo").value):null,cost:Number($("maintCost").value),description:$("maintDescription").value.trim()});localStorage.setItem(localKey,JSON.stringify(local));e.target.reset();$("maintDate").value=new Date().toISOString().slice(0,10);render()});
+/* Custos da frota: abastecimentos (fuel_entries) e manutenções (maintenance_entries) no Supabase. */
+let fleetFuel=[],fleetMaint=[],fleetCostsLoaded=false,fleetCostsLoading=null;
+const nowLocalInput=()=>{const d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return d.toISOString().slice(0,16)};
+const costMonthOf=v=>{if(!v)return "";const d=new Date(v);return isNaN(d)?String(v).slice(0,7):d.toLocaleDateString("en-CA",{timeZone:"America/Sao_Paulo"}).slice(0,7)};
+const costMonthLabel=key=>new Date(key+"-01T12:00:00").toLocaleDateString("pt-BR",{month:"long",year:"numeric"});
+const vehicleLabel=id=>{const v=vehicles.find(x=>x.id===id);return v?(v.code||v.plate||"—"):"—"};
+function confirmDialog({title,message,confirmLabel="Excluir"}){
+ return new Promise(resolve=>{
+  const back=document.createElement("div");back.className="delivery-delete-backdrop";
+  back.innerHTML='<section class="delivery-delete-modal" role="alertdialog" aria-modal="true" aria-labelledby="cdTitle" aria-describedby="cdMsg"><h2 id="cdTitle"></h2><p id="cdMsg"></p><div class="delivery-delete-actions"><button type="button" class="button secondary" data-delete-cancel>Cancelar</button><button type="button" class="button danger" data-delete-confirm></button></div></section>';
+  back.querySelector("#cdTitle").textContent=title;back.querySelector("#cdMsg").textContent=message;back.querySelector("[data-delete-confirm]").textContent=confirmLabel;
+  const origin=document.activeElement,cancel=back.querySelector("[data-delete-cancel]"),ok=back.querySelector("[data-delete-confirm]");
+  const close=v=>{document.removeEventListener("keydown",key);back.remove();origin?.focus?.();resolve(v)};
+  const key=e=>{if(e.key==="Escape"){e.preventDefault();close(false)}if(e.key==="Tab"){if(e.shiftKey&&document.activeElement===cancel){e.preventDefault();ok.focus()}else if(!e.shiftKey&&document.activeElement===ok){e.preventDefault();cancel.focus()}}};
+  cancel.onclick=()=>close(false);ok.onclick=()=>close(true);back.addEventListener("click",e=>{if(e.target===back)close(false)});
+  document.addEventListener("keydown",key);document.body.append(back);cancel.focus();
+ });
+}
+function costsStatus(text,kind="warning"){const el=$("fleetCostsStatus");if(!el)return;el.hidden=!text;el.className="ad-alert"+(kind==="error"?" ad-alert-error":"");el.textContent=text||""}
+async function loadFleetCosts(){
+ const client=backend?.client;if(!client)return;
+ if(fleetCostsLoading)return fleetCostsLoading;
+ fleetCostsLoading=(async()=>{
+  try{
+   const [f,m]=await Promise.all([
+    client.from("fuel_entries").select("id,vehicle_id,journey_id,odometer,liters,total_cost,station_note,occurred_at_device,received_at_server,created_by").order("occurred_at_device",{ascending:false,nullsFirst:false}).limit(5000),
+    client.from("maintenance_entries").select("id,vehicle_id,service_type,description,odometer,total_cost,provider,serviced_on,next_due_odometer,next_due_on,created_at,created_by").order("serviced_on",{ascending:false}).limit(5000)
+   ]);
+   if(f.error)throw f.error;if(m.error)throw m.error;
+   fleetFuel=f.data||[];fleetMaint=m.data||[];fleetCostsLoaded=true;costsStatus("");
+  }catch(err){console.error("YUP-ENTREGAS: custos da frota",err);costsStatus("Não foi possível carregar os custos do banco: "+(err.message||err)+". Atualize a página; se continuar, confira as permissões no Supabase.","error")}
+  finally{fleetCostsLoading=null;renderFleetCosts()}
+ })();
+ return fleetCostsLoading;
+}
+function fuelWithConsumption(){
+ const byVehicle=new Map();
+ [...fleetFuel].sort((a,b)=>new Date(a.occurred_at_device||a.received_at_server)-new Date(b.occurred_at_device||b.received_at_server)).forEach(x=>{if(!byVehicle.has(x.vehicle_id))byVehicle.set(x.vehicle_id,[]);byVehicle.get(x.vehicle_id).push(x)});
+ const out=new Map();
+ byVehicle.forEach(list=>list.forEach((x,i)=>{const prev=list[i-1];const km=prev?Number(x.odometer)-Number(prev.odometer):null;out.set(x.id,{km:km!=null&&km>0?km:null,kml:km!=null&&km>0&&Number(x.liters)>0?km/Number(x.liters):null})}));
+ return out;
+}
+function renderFleetCosts(){
+ if(!$("view-combustivel"))return;
+ const active=vehicles.filter(v=>v.active!==false);
+ const opts='<option value="">Selecione o veículo</option>'+active.map(v=>'<option value="'+esc(v.id)+'">'+esc([v.code,v.plate].filter(Boolean).join(" · "))+'</option>').join("");
+ ["fuelVehicle","maintVehicle"].forEach(id=>{const el=$(id);if(!el)return;const old=el.value;if(el.dataset.filled!==String(active.length)){el.innerHTML=opts;el.dataset.filled=String(active.length)}el.value=old});
+ const vSel=$("costsVehicle");if(vSel){const old=vSel.value;vSel.innerHTML='<option value="all">Todos os veículos</option>'+active.map(v=>'<option value="'+esc(v.id)+'">'+esc(v.code||v.plate)+'</option>').join("");vSel.value=[...vSel.options].some(o=>o.value===old)?old:"all"}
+ const mSel=$("costsMonth");
+ if(mSel){const thisMonth=todayKeySP().slice(0,7);const months=[...new Set([thisMonth,...fleetFuel.map(x=>costMonthOf(x.occurred_at_device||x.received_at_server)),...fleetMaint.map(x=>String(x.serviced_on).slice(0,7))].filter(Boolean))].sort().reverse();const old=mSel.value;mSel.innerHTML=months.map(m=>'<option value="'+m+'">'+esc(costMonthLabel(m))+'</option>').join("")+'<option value="all">Todo o período</option>';mSel.value=old&&[...mSel.options].some(o=>o.value===old)?old:thisMonth}
+ const month=mSel?.value||"all",veh=vSel?.value||"all";
+ const inFilter=(m,v)=>(month==="all"||m===month)&&(veh==="all"||v===veh);
+ const fuel=fleetFuel.filter(x=>inFilter(costMonthOf(x.occurred_at_device||x.received_at_server),x.vehicle_id)).sort((a,b)=>new Date(b.occurred_at_device||b.received_at_server)-new Date(a.occurred_at_device||a.received_at_server));
+ const maint=fleetMaint.filter(x=>inFilter(String(x.serviced_on).slice(0,7),x.vehicle_id)).sort((a,b)=>String(b.serviced_on).localeCompare(String(a.serviced_on)));
+ const cons=fuelWithConsumption();
+ const liters=fuel.reduce((s,x)=>s+Number(x.liters||0),0),fuelCost=fuel.reduce((s,x)=>s+Number(x.total_cost||0),0),maintCost=maint.reduce((s,x)=>s+Number(x.total_cost||0),0);
+ const pairs=fuel.map(x=>cons.get(x.id)).filter(c=>c&&c.km),pairKm=pairs.reduce((s,c)=>s+c.km,0),pairL=fuel.filter(x=>cons.get(x.id)?.km).reduce((s,x)=>s+Number(x.liters||0),0);
+ const kmJourneys=journeys.filter(j=>j.status==="finished"&&inFilter(costMonthOf(j.finished_at_server||j.started_at_server),j.vehicle_id)).reduce((s,j)=>s+validJourneyKm(j),0);
+ const n=v=>v.toLocaleString("pt-BR",{maximumFractionDigits:2});
+ const k=$("fleetCostKpis");
+ if(k)k.innerHTML='<div class="ad-kpi"><span>Combustível</span><b>'+money(fuelCost)+'</b><small>'+n(liters)+' L em '+fuel.length+(fuel.length===1?" abastecimento":" abastecimentos")+'</small></div>'
+  +'<div class="ad-kpi"><span>Preço médio do litro</span><b>'+(liters?money(fuelCost/liters):"—")+'</b><small>&nbsp;</small></div>'
+  +'<div class="ad-kpi"><span>Manutenção</span><b>'+money(maintCost)+'</b><small>'+maint.length+(maint.length===1?" serviço":" serviços")+'</small></div>'
+  +'<div class="ad-kpi"><span>Custo total da frota</span><b>'+money(fuelCost+maintCost)+'</b><small>'+(kmJourneys?money((fuelCost+maintCost)/kmJourneys)+" por km rodado ("+n(kmJourneys)+" km)":"Sem km de jornadas no filtro")+'</small></div>'
+  +'<div class="ad-kpi"><span>Consumo médio real</span><b>'+(pairL?n(pairKm/pairL)+" km/L":"—")+'</b><small>'+(pairL?"Entre abastecimentos seguidos do mesmo veículo":"Precisa de 2 abastecimentos do mesmo veículo")+'</small></div>';
+ const caption=(month==="all"?"todo o período":costMonthLabel(month))+(veh==="all"?"":" · "+vehicleLabel(veh));
+ if($("fuelHistoryCount"))$("fuelHistoryCount").textContent=fuel.length+(fuel.length===1?" abastecimento":" abastecimentos")+" · "+caption;
+ if($("maintHistoryCount"))$("maintHistoryCount").textContent=maint.length+(maint.length===1?" manutenção":" manutenções")+" · "+caption;
+ const del=(kind,id)=>admin?'<button type="button" class="ad-link ad-link-danger" data-cost-delete="'+kind+'" data-id="'+esc(id)+'">Excluir</button>':"";
+ if($("fuelHistory"))$("fuelHistory").innerHTML=!fleetCostsLoaded?'<p class="hint">Carregando…</p>':fuel.length?'<table class="ad-table"><thead><tr><th scope="col">Data</th><th scope="col">Veículo</th><th scope="col" class="n">Odômetro</th><th scope="col" class="n">Litros</th><th scope="col" class="n">Valor</th><th scope="col" class="n">R$/L</th><th scope="col" class="n">Km desde o anterior</th><th scope="col" class="n">Consumo</th><th scope="col">Posto / observação</th><th scope="col"><span class="sv-visually-hidden">Ações</span></th></tr></thead><tbody>'+fuel.map(x=>{const c=cons.get(x.id)||{};return '<tr><td>'+fmtDate(x.occurred_at_device||x.received_at_server)+'</td><td>'+esc(vehicleLabel(x.vehicle_id))+'</td><td class="n">'+n(Number(x.odometer))+'</td><td class="n">'+n(Number(x.liters))+'</td><td class="n">'+money(x.total_cost)+'</td><td class="n">'+(Number(x.liters)>0?money(Number(x.total_cost)/Number(x.liters)):"—")+'</td><td class="n">'+(c.km!=null?n(c.km):"—")+'</td><td class="n">'+(c.kml!=null?n(c.kml)+" km/L":"—")+'</td><td class="ad-wrap">'+esc(x.station_note||"—")+'</td><td>'+del("fuel",x.id)+'</td></tr>'}).join("")+'</tbody></table>':'<p class="hint">Nenhum abastecimento neste filtro. Use o formulário acima para lançar o primeiro.</p>';
+ if($("maintenanceHistory"))$("maintenanceHistory").innerHTML=!fleetCostsLoaded?'<p class="hint">Carregando…</p>':maint.length?'<table class="ad-table"><thead><tr><th scope="col">Data</th><th scope="col">Veículo</th><th scope="col">Serviço</th><th scope="col" class="n">Odômetro</th><th scope="col" class="n">Valor</th><th scope="col">Oficina</th><th scope="col">Descrição</th><th scope="col">Próxima troca</th><th scope="col"><span class="sv-visually-hidden">Ações</span></th></tr></thead><tbody>'+maint.map(x=>'<tr><td>'+new Date(x.serviced_on+"T12:00:00").toLocaleDateString("pt-BR")+'</td><td>'+esc(vehicleLabel(x.vehicle_id))+'</td><td>'+esc(x.service_type)+'</td><td class="n">'+(x.odometer!=null?n(Number(x.odometer)):"—")+'</td><td class="n">'+money(x.total_cost)+'</td><td>'+esc(x.provider||"—")+'</td><td class="ad-wrap">'+esc(x.description||"—")+'</td><td>'+([x.next_due_odometer!=null?n(Number(x.next_due_odometer))+" km":"",x.next_due_on?new Date(x.next_due_on+"T12:00:00").toLocaleDateString("pt-BR"):""].filter(Boolean).join(" ou ")||"—")+'</td><td>'+del("maint",x.id)+'</td></tr>').join("")+'</tbody></table>':'<p class="hint">Nenhuma manutenção neste filtro.</p>';
+ renderLocalCostsMigration();
+}
+function renderLocalCostsMigration(){
+ const box=$("localCostsMigration");if(!box)return;
+ const nf=(local.fuel||[]).length,nm=(local.maintenance||[]).length;
+ box.hidden=!(admin&&(nf||nm));
+ if(!box.hidden)box.innerHTML='<svg class="ad-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.5"/></svg><span>Este navegador tem <b>'+nf+(nf===1?" abastecimento":" abastecimentos")+'</b> e <b>'+nm+(nm===1?" manutenção":" manutenções")+'</b> lançados antes, que ainda não estão no banco. <button type="button" class="ad-link" id="migrateLocalCosts">Enviar para o banco</button></span>';
+}
+function matchVehicle(text){const t=String(text||"").trim().toLowerCase().replace(/[\s-]/g,"");if(!t)return null;return vehicles.find(v=>[v.code,v.plate].filter(Boolean).some(c=>{const cc=String(c).toLowerCase().replace(/[\s-]/g,"");return cc===t||cc.includes(t)||t.includes(cc)}))||null}
+document.addEventListener("click",async e=>{
+ if(e.target.closest("#migrateLocalCosts")){
+  const btn=e.target.closest("#migrateLocalCosts");btn.disabled=true;btn.textContent="Enviando…";
+  const client=backend.client,skipped=[];let sent=0;
+  const keepFuel=[],keepMaint=[];
+  for(const x of local.fuel||[]){const v=matchVehicle(x.vehicle);if(!v||!(Number(x.odo)>0)||!(Number(x.liters)>0)){skipped.push("abastecimento de "+(x.vehicle||"veículo sem nome"));keepFuel.push(x);continue}
+   const {error}=await client.from("fuel_entries").insert({vehicle_id:v.id,odometer:Number(x.odo),liters:Number(x.liters),total_cost:Number(x.cost||0),station_note:x.note||null,occurred_at_device:x.date?new Date(x.date).toISOString():null,created_by:backend.profile?.id});
+   if(error){skipped.push("abastecimento de "+x.vehicle+" ("+error.message+")");keepFuel.push(x)}else sent++}
+  for(const x of local.maintenance||[]){const v=matchVehicle(x.vehicle);if(!v){skipped.push("manutenção de "+(x.vehicle||"veículo sem nome"));keepMaint.push(x);continue}
+   const {error}=await client.from("maintenance_entries").insert({vehicle_id:v.id,service_type:x.type||"Outro",description:x.description||null,odometer:Number(x.odo)>0?Number(x.odo):null,total_cost:Number(x.cost||0),serviced_on:x.date||todayKeySP(),created_by:backend.profile?.id});
+   if(error){skipped.push("manutenção de "+x.vehicle+" ("+error.message+")");keepMaint.push(x)}else sent++}
+  local={fuel:keepFuel,maintenance:keepMaint};try{localStorage.setItem(localKey,JSON.stringify(local))}catch{}
+  notify(sent+" registro(s) enviados ao banco."+(skipped.length?" Ficaram no navegador: "+skipped.join("; ")+". Confira o nome do veículo.":""));
+  await loadFleetCosts();return;
+ }
+ const delBtn=e.target.closest("[data-cost-delete]");if(!delBtn)return;
+ const kind=delBtn.dataset.costDelete,id=delBtn.dataset.id;
+ const item=(kind==="fuel"?fleetFuel:fleetMaint).find(x=>x.id===id);if(!item)return;
+ const what=kind==="fuel"?"o abastecimento de "+vehicleLabel(item.vehicle_id)+" ("+money(item.total_cost)+")":"a manutenção \""+item.service_type+"\" de "+vehicleLabel(item.vehicle_id)+" ("+money(item.total_cost)+")";
+ if(!await confirmDialog({title:"Excluir registro?",message:"Você vai excluir "+what+". Esta ação não pode ser desfeita."}))return;
+ delBtn.disabled=true;
+ const {data,error}=await backend.client.from(kind==="fuel"?"fuel_entries":"maintenance_entries").delete().eq("id",id).select("id");
+ if(error||!data?.length){notify("Não foi possível excluir: "+(error?.message||"sem permissão para excluir este registro."));delBtn.disabled=false;return}
+ notify("Registro excluído.");await loadFleetCosts();
+});
+document.querySelectorAll("[data-cost-tab]").forEach(b=>b.addEventListener("click",()=>{document.querySelectorAll("[data-cost-tab]").forEach(x=>{x.classList.toggle("active",x===b);x.setAttribute("aria-selected",String(x===b))});document.querySelectorAll("[data-cost-panel]").forEach(p=>p.hidden=p.dataset.costPanel!==b.dataset.costTab)}));
+["costsMonth","costsVehicle"].forEach(id=>$(id)?.addEventListener("change",renderFleetCosts));
+$("refreshFleetCosts")?.addEventListener("click",loadFleetCosts);
+document.querySelector('[data-view="combustivel"]')?.addEventListener("click",()=>{if(!fleetCostsLoaded)loadFleetCosts()});
+if($("fuelDate"))$("fuelDate").value=nowLocalInput();
+if($("maintDate"))$("maintDate").value=todayKeySP();
+$("fuelVehicle")?.addEventListener("change",async()=>{
+ const id=$("fuelVehicle").value,hint=$("fuelOdoHint");if(!hint)return;hint.textContent="";if(!id)return;
+ const lastFuel=fleetFuel.filter(x=>x.vehicle_id===id).sort((a,b)=>Number(b.odometer)-Number(a.odometer))[0];
+ let lastJourney=null;try{lastJourney=await backend.getLatestVehicleOdometer(id)}catch{}
+ const ref=Math.max(Number(lastFuel?.odometer||0),Number(lastJourney?.value||0));
+ if(ref>0){hint.textContent="Último odômetro registrado: "+ref.toLocaleString("pt-BR")+" km";if(!$("fuelOdo").value)$("fuelOdo").value=ref}
+});
+const updatePricePerLiter=()=>{const l=Number($("fuelLiters")?.value),c=Number($("fuelCost")?.value),el=$("fuelPricePerLiter");if(el)el.textContent=l>0&&c>0?"Preço por litro: "+money(c/l):""};
+["fuelLiters","fuelCost"].forEach(id=>$(id)?.addEventListener("input",updatePricePerLiter));
+function formMsg(id,text,kind){const el=$(id);if(!el)return;el.textContent=text;el.className="ad-form-msg"+(kind?" "+kind:"")}
+$("fuelForm")?.addEventListener("submit",async e=>{
+ e.preventDefault();const form=e.currentTarget;
+ const vehicleId=$("fuelVehicle").value,when=$("fuelDate").value,odo=Number($("fuelOdo").value),liters=Number($("fuelLiters").value),cost=Number($("fuelCost").value);
+ if(!vehicleId)return formMsg("fuelFormMessage","Selecione o veículo.","bad"),$("fuelVehicle").focus();
+ if(!when)return formMsg("fuelFormMessage","Informe a data e a hora.","bad"),$("fuelDate").focus();
+ if(!(odo>0))return formMsg("fuelFormMessage","Informe o odômetro do painel.","bad"),$("fuelOdo").focus();
+ if(!(liters>0))return formMsg("fuelFormMessage","Informe os litros abastecidos.","bad"),$("fuelLiters").focus();
+ if(!(cost>=0)||$("fuelCost").value==="")return formMsg("fuelFormMessage","Informe o valor total pago.","bad"),$("fuelCost").focus();
+ const lastFuel=fleetFuel.filter(x=>x.vehicle_id===vehicleId&&new Date(x.occurred_at_device||x.received_at_server)<new Date(when)).sort((a,b)=>Number(b.odometer)-Number(a.odometer))[0];
+ if(lastFuel&&odo<Number(lastFuel.odometer))return formMsg("fuelFormMessage","O odômetro ("+odo.toLocaleString("pt-BR")+" km) é menor que o do abastecimento anterior deste veículo ("+Number(lastFuel.odometer).toLocaleString("pt-BR")+" km). Confira o valor.","bad"),$("fuelOdo").focus();
+ setBusy(form,true);formMsg("fuelFormMessage","Salvando…");
+ try{
+  const {error}=await backend.client.from("fuel_entries").insert({vehicle_id:vehicleId,odometer:odo,liters,total_cost:cost,station_note:$("fuelNote").value.trim()||null,occurred_at_device:new Date(when).toISOString(),created_by:backend.profile?.id});
+  if(error)throw error;
+  form.reset();$("fuelDate").value=nowLocalInput();$("fuelOdoHint").textContent="";updatePricePerLiter();
+  formMsg("fuelFormMessage","Abastecimento salvo no banco.","ok");notify("Abastecimento salvo.");
+  await loadFleetCosts();$("fuelVehicle").focus();
+ }catch(err){formMsg("fuelFormMessage","Não foi possível salvar: "+(err.message||err),"bad")}finally{setBusy(form,false)}
+});
+$("maintenanceForm")?.addEventListener("submit",async e=>{
+ e.preventDefault();const form=e.currentTarget;
+ const vehicleId=$("maintVehicle").value,day=$("maintDate").value,cost=Number($("maintCost").value),odoRaw=$("maintOdo").value,nextOdo=$("maintNextOdo").value,nextDate=$("maintNextDate").value;
+ if(!vehicleId)return formMsg("maintFormMessage","Selecione o veículo.","bad"),$("maintVehicle").focus();
+ if(!day)return formMsg("maintFormMessage","Informe a data do serviço.","bad"),$("maintDate").focus();
+ if($("maintCost").value===""||!(cost>=0))return formMsg("maintFormMessage","Informe o valor do serviço.","bad"),$("maintCost").focus();
+ if(odoRaw!==""&&!(Number(odoRaw)>0))return formMsg("maintFormMessage","O odômetro precisa ser maior que zero, ou fique em branco.","bad"),$("maintOdo").focus();
+ setBusy(form,true);formMsg("maintFormMessage","Salvando…");
+ try{
+  const {error}=await backend.client.from("maintenance_entries").insert({vehicle_id:vehicleId,service_type:$("maintType").value,description:$("maintDescription").value.trim()||null,odometer:odoRaw===""?null:Number(odoRaw),total_cost:cost,provider:$("maintProvider").value.trim()||null,serviced_on:day,next_due_odometer:nextOdo===""?null:Number(nextOdo),next_due_on:nextDate||null,created_by:backend.profile?.id});
+  if(error)throw error;
+  form.reset();$("maintDate").value=todayKeySP();
+  formMsg("maintFormMessage","Manutenção salva no banco.","ok");notify("Manutenção salva.");
+  await loadFleetCosts();$("maintVehicle").focus();
+ }catch(err){formMsg("maintFormMessage","Não foi possível salvar: "+(err.message||err),"bad")}finally{setBusy(form,false)}
+});
+
 
 
 /* YUP Driver Flow — seis telas operacionais conectadas ao Supabase */
