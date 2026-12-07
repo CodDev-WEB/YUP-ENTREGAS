@@ -180,6 +180,10 @@
     const note=String(purposeNote||"").trim().slice(0,160);
     if(type==="store_use"&&!note)throw new Error("Informe a finalidade do deslocamento da loja.");
     const client = await requireReady();
+    const startKm=Number(odometerStart);
+    if(odometerStart===""||odometerStart==null||!Number.isFinite(startKm)||startKm<=0)throw new Error("Odômetro inicial inválido. Selecione o veículo de novo para carregar o odômetro ou informe o valor do painel.");
+    const {data:lastOdo,error:lastOdoError}=await client.rpc("get_latest_vehicle_odometer",{p_vehicle_id:vehicleId});
+    if(!lastOdoError&&lastOdo&&lastOdo.value!=null&&startKm<Number(lastOdo.value))throw new Error("O odômetro inicial ("+startKm.toLocaleString("pt-BR")+" km) é menor que o último registrado para este veículo ("+Number(lastOdo.value).toLocaleString("pt-BR")+" km). Confira o valor no painel do veículo.");
     let plan=null;
     if(routePlanId){
       const {data,error}=await client.from("route_plans")
