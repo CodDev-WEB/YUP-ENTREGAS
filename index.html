@@ -17,7 +17,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Google+Sans+Flex:opsz,wght@6..144,100..1000&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=102">
+<link rel="stylesheet" href="styles.css?v=103">
 <title>YUP Entregas</title>
 </head>
 <body>
@@ -209,28 +209,49 @@
       </div>
     </div>
     <div id="view-combustivel" class="view hidden">
-      <div class="page-heading ad-heading"><div><h1>Custos da frota</h1><p>Abastecimentos e manutenções dos veículos.</p></div></div>
-      <div class="ad-alert" role="note"><svg class="ad-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5M12 16.5v.5"/></svg><span>Estes registros ainda ficam salvos só neste navegador. Outro computador não vê o que foi lançado aqui.</span></div>
-      <div class="ad-kpis"><div class="ad-kpi"><span>Total abastecido</span><b id="fuelTotalLiters">0 L</b></div><div class="ad-kpi"><span>Gasto com abastecimentos</span><b id="fuelTotalCost">R$ 0,00</b></div><div class="ad-kpi"><span>Preço médio por litro</span><b id="fuelAverage">—</b></div><div class="ad-kpi"><span>Consumo médio estimado</span><b id="fleetConsumption">—</b><small id="fleetConsumptionNote"></small></div></div>
-      <section class="panel ad-card" aria-labelledby="fuelFormTitle"><div class="panel-title"><div><h2 id="fuelFormTitle">Novo abastecimento</h2></div></div>
-        <form id="fuelForm" class="form-grid">
-          <label>Veículo<input id="fuelVehicle" required placeholder="Ex.: MT-01-PRETA"></label><label>Data e hora<input id="fuelDate" type="datetime-local" required></label>
-          <label>Odômetro (km)<input id="fuelOdo" type="number" min="0" step="0.1" required></label><label>Litros abastecidos<input id="fuelLiters" type="number" min="0.01" step="0.01" required></label>
-          <label>Valor total (R$)<input id="fuelCost" type="number" min="0" step="0.01" required></label><label>Posto / observação <small>Opcional</small><input id="fuelNote"></label>
-          <div class="form-action wide"><button class="button primary" type="submit">Salvar abastecimento</button></div>
-        </form></section>
-      <section class="panel ad-card" aria-labelledby="fuelHistoryTitle"><div class="panel-title"><div><h2 id="fuelHistoryTitle">Abastecimentos</h2></div></div><div id="fuelHistory" class="table-wrap"></div></section>
-      <div id="view-manutencao">
-        <section class="panel ad-card" aria-labelledby="maintFormTitle"><div class="panel-title"><div><h2 id="maintFormTitle">Nova manutenção</h2><p>Pneus, alinhamento, balanceamento, cabos, óleo e outros serviços.</p></div></div>
-          <form id="maintenanceForm" class="form-grid">
-            <label>Veículo<input id="maintVehicle" required placeholder="Ex.: MT-01-PRETA"></label><label>Data<input id="maintDate" type="date" required></label>
-            <label>Tipo de serviço<select id="maintType"><option>Pneu</option><option>Alinhamento</option><option>Balanceamento</option><option>Óleo e filtros</option><option>Cabos</option><option>Freios</option><option>Revisão geral</option><option>Outro</option></select></label>
-            <label>Odômetro (km) <small>Opcional</small><input id="maintOdo" type="number" min="0" step="0.1"></label>
-            <label>Valor (R$)<input id="maintCost" type="number" min="0" step="0.01" required></label><label>Descrição / oficina <small>Opcional</small><input id="maintDescription"></label>
-            <div class="form-action wide"><button class="button primary" type="submit">Registrar manutenção</button></div>
-          </form></section>
-        <section class="panel ad-card" aria-labelledby="maintHistoryTitle"><div class="panel-title"><div><h2 id="maintHistoryTitle">Manutenções</h2></div></div><div id="maintenanceHistory" class="table-wrap"></div></section>
+      <div class="page-heading ad-heading"><div><h1>Custos da frota</h1><p>Abastecimentos e manutenções dos veículos, salvos no banco de dados.</p></div><button class="button secondary" type="button" id="refreshFleetCosts"><svg class="ad-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Atualizar</button></div>
+      <div id="fleetCostsStatus" class="ad-alert" role="status" hidden></div>
+      <div id="localCostsMigration" class="ad-alert ad-alert-info" hidden></div>
+      <div class="ad-filters" role="group" aria-label="Filtros de custos">
+        <label class="ad-inline"><span class="ad-filter-label">Mês</span><select id="costsMonth"></select></label>
+        <label class="ad-inline"><span class="sv-visually-hidden">Veículo</span><select id="costsVehicle"><option value="all">Todos os veículos</option></select></label>
       </div>
+      <div class="ad-kpis ad-kpis-5" id="fleetCostKpis" aria-live="polite"></div>
+      <div class="ad-tabs fuel-tabs" role="tablist" aria-label="Tipo de custo">
+        <button class="fuel-tab active" type="button" role="tab" aria-selected="true" data-cost-tab="fuel">Abastecimentos</button>
+        <button class="fuel-tab" type="button" role="tab" aria-selected="false" data-cost-tab="maint">Manutenções</button>
+      </div>
+      <section data-cost-panel="fuel" role="tabpanel">
+        <section class="panel ad-card" aria-labelledby="fuelFormTitle"><div class="panel-title"><div><h2 id="fuelFormTitle">Novo abastecimento</h2><p>O odômetro é sugerido pelo último registro do veículo; confira no painel.</p></div></div>
+          <form id="fuelForm" class="form-grid ad-cost-form" novalidate>
+            <label>Veículo<select id="fuelVehicle" required><option value="">Selecione o veículo</option></select></label>
+            <label>Data e hora<input id="fuelDate" type="datetime-local" required></label>
+            <label>Odômetro (km)<input id="fuelOdo" type="number" min="1" step="0.1" inputmode="decimal" required><small id="fuelOdoHint" class="ad-field-hint"></small></label>
+            <label>Litros abastecidos<input id="fuelLiters" type="number" min="0.01" step="0.01" inputmode="decimal" required></label>
+            <label>Valor total (R$)<input id="fuelCost" type="number" min="0" step="0.01" inputmode="decimal" required><small id="fuelPricePerLiter" class="ad-field-hint"></small></label>
+            <label>Posto / observação <small>Opcional</small><input id="fuelNote" maxlength="200"></label>
+            <div class="form-action wide"><button class="button primary" type="submit">Salvar abastecimento</button><p id="fuelFormMessage" class="ad-form-msg" role="status"></p></div>
+          </form></section>
+        <section class="panel ad-card" aria-labelledby="fuelHistoryTitle"><div class="panel-title"><div><h2 id="fuelHistoryTitle">Abastecimentos</h2><p id="fuelHistoryCount"></p></div></div><div id="fuelHistory" class="table-wrap"><p class="hint">Carregando…</p></div></section>
+      </section>
+      <section data-cost-panel="maint" role="tabpanel" hidden>
+        <div id="view-manutencao">
+        <section class="panel ad-card" aria-labelledby="maintFormTitle"><div class="panel-title"><div><h2 id="maintFormTitle">Nova manutenção</h2><p>Pneus, alinhamento, balanceamento, cabos, óleo e outros serviços.</p></div></div>
+          <form id="maintenanceForm" class="form-grid ad-cost-form" novalidate>
+            <label>Veículo<select id="maintVehicle" required><option value="">Selecione o veículo</option></select></label>
+            <label>Data do serviço<input id="maintDate" type="date" required></label>
+            <label>Tipo de serviço<select id="maintType"><option>Pneu</option><option>Alinhamento</option><option>Balanceamento</option><option>Óleo e filtros</option><option>Cabos</option><option>Freios</option><option>Revisão geral</option><option>Outro</option></select></label>
+            <label>Valor (R$)<input id="maintCost" type="number" min="0" step="0.01" inputmode="decimal" required></label>
+            <label>Odômetro (km) <small>Opcional</small><input id="maintOdo" type="number" min="1" step="0.1" inputmode="decimal"></label>
+            <label>Oficina / fornecedor <small>Opcional</small><input id="maintProvider" maxlength="120"></label>
+            <label class="wide">Descrição <small>Opcional</small><input id="maintDescription" maxlength="300" placeholder="Peças trocadas e detalhes do serviço"></label>
+            <label>Próxima troca (km) <small>Opcional</small><input id="maintNextOdo" type="number" min="1" step="1" inputmode="numeric"></label>
+            <label>Próxima troca (data) <small>Opcional</small><input id="maintNextDate" type="date"></label>
+            <div class="form-action wide"><button class="button primary" type="submit">Registrar manutenção</button><p id="maintFormMessage" class="ad-form-msg" role="status"></p></div>
+          </form></section>
+        <section class="panel ad-card" aria-labelledby="maintHistoryTitle"><div class="panel-title"><div><h2 id="maintHistoryTitle">Manutenções</h2><p id="maintHistoryCount"></p></div></div><div id="maintenanceHistory" class="table-wrap"><p class="hint">Carregando…</p></div></section>
+        </div>
+      </section>
     </div>
     <div id="view-fechamento" class="view hidden">
       <div class="page-heading ad-heading"><div><h1>Fechamento do dia</h1><p>Divide as taxas do dia entre as jornadas de entrega e calcula o combustível.</p></div></div>
